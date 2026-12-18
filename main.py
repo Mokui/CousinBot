@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import shutil
 import traceback
 
 from dotenv import load_dotenv
@@ -24,7 +25,22 @@ intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-FFMPEG_EXECUTABLE = r'C:\Users\Mokui\Documents\ffmpeg-2025-01-02-git-0457aaf0d3-essentials_build\bin\ffmpeg.exe'
+
+def find_ffmpeg():
+    """Cherche ffmpeg : FFMPEG_PATH dans le .env, puis le PATH, puis l'ancien dossier."""
+    candidates = [
+        os.getenv('FFMPEG_PATH'),
+        shutil.which('ffmpeg'),
+        r'C:\Users\Mokui\Documents\ffmpeg-2025-01-02-git-0457aaf0d3-essentials_build\bin\ffmpeg.exe',
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    raise SystemExit("❌ ffmpeg introuvable : mets FFMPEG_PATH=C:\\chemin\\vers\\ffmpeg.exe dans le .env")
+
+
+FFMPEG_EXECUTABLE = find_ffmpeg()
+print(f"[LOG] ffmpeg : {FFMPEG_EXECUTABLE}")
 FFMPEG_BEFORE = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10'
 USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 
