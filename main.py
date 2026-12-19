@@ -2,6 +2,8 @@ import os
 import asyncio
 import logging
 import shutil
+import subprocess
+import sys
 import traceback
 
 from dotenv import load_dotenv
@@ -41,7 +43,6 @@ def find_ffmpeg():
 
 FFMPEG_EXECUTABLE = find_ffmpeg()
 print(f"[LOG] ffmpeg : {FFMPEG_EXECUTABLE}")
-FFMPEG_BEFORE = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10'
 USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 
 # Options yt-dlp pour UNE vidéo (on ne télécharge rien, on récupère juste l'URL du flux)
@@ -84,15 +85,29 @@ async def extract_info(url, opts=YDL_OPTIONS):
     return await asyncio.to_thread(_extract, url, opts)
 
 
+class YtdlpAudio(discord.FFmpegPCMAudio):
+    """yt-dlp télécharge le flux et le passe à ffmpeg par un pipe ; ffmpeg ne fait que décoder.
+
+    Donner directement l'URL du flux à ffmpeg ne marche plus pour certaines vidéos :
+    YouTube répond 403 à ffmpeg alors que le téléchargeur de yt-dlp passe.
+    """
+
+    def __init__(self, page_url):
+        cmd = [sys.executable, '-m', 'yt_dlp', '-q', '--no-warnings', '--no-playlist',
+               '-f', YDL_OPTIONS['format'], '-o', '-', page_url]
+        if os.path.exists(COOKIES_FILE):
+            cmd[-1:-1] = ['--cookies', COOKIES_FILE]
+        self._ytdlp = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        super().__init__(self._ytdlp.stdout, pipe=True, options='-vn', executable=FFMPEG_EXECUTABLE)
+
+    def cleanup(self):
+        if self._ytdlp.poll() is None:
+            self._ytdlp.kill()
+        super().cleanup()
+
+
 def make_source(info):
-    headers = info.get('http_headers') or {'User-Agent': USER_AGENT}
-    header_str = ''.join(f'{k}: {v}\r\n' for k, v in headers.items())
-    return discord.FFmpegPCMAudio(
-        info['url'],
-        before_options=f'{FFMPEG_BEFORE} -headers "{header_str}"',
-        options='-vn',
-        executable=FFMPEG_EXECUTABLE,
-    )
+    return YtdlpAudio(info.get('webpage_url') or info['url'])
 
 
 async def ensure_voice(ctx):
