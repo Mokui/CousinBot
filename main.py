@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import traceback
+import urllib.parse
 
 from dotenv import load_dotenv
 import discord
@@ -69,6 +70,28 @@ if os.path.exists(COOKIES_FILE):
 # File d'attente : URLs de pages YouTube (pas les URLs de flux, qui expirent)
 song_queue = []
 
+# Fichiers audio glissés-déposés dans Discord : ffmpeg les lit directement depuis le CDN Discord
+AUDIO_EXTS = {'.mp3', '.wav', '.ogg', '.opus', '.flac', '.m4a', '.aac', '.wma', '.webm', '.mp4', '.mov', '.mkv'}
+ATTACHMENT_PREFIX = 'fichier:'  # marque une pièce jointe Discord dans la file d'attente
+
+
+def audio_attachment(ctx):
+    """Première pièce jointe audio/vidéo du message, ou None."""
+    for a in ctx.message.attachments:
+        if (a.content_type or '').startswith(('audio/', 'video/')) or \
+                os.path.splitext(a.filename)[1].lower() in AUDIO_EXTS:
+            return a
+    return None
+
+
+def attachment_info(url):
+    name = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(url).path))
+    return {
+        'title': os.path.splitext(name)[0] or 'fichier',
+        'file_url': url,
+        'webpage_url': ATTACHMENT_PREFIX + url,
+    }
+
 
 def _extract(url, opts):
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -107,6 +130,13 @@ class YtdlpAudio(discord.FFmpegPCMAudio):
 
 
 def make_source(info):
+    if info.get('file_url'):
+        return discord.FFmpegPCMAudio(
+            info['file_url'],
+            before_options='-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10',
+            options='-vn',
+            executable=FFMPEG_EXECUTABLE,
+        )
     return YtdlpAudio(info.get('webpage_url') or info['url'])
 
 
@@ -158,6 +188,9 @@ async def play_next(ctx):
     while song_queue:
         song_url = song_queue.pop(0)
         try:
+            if song_url.startswith(ATTACHMENT_PREFIX):
+                await start_playing(ctx, attachment_info(song_url[len(ATTACHMENT_PREFIX):]))
+                return
             info = await extract_info(song_url)
             if not info or not info.get('url'):
                 raise ValueError("pas de flux audio")
@@ -237,6 +270,33 @@ async def play(ctx, *, url: str):
         vc.stop()
         return
 
+    try:
+        await start_playing(ctx, info)
+    except Exception as e:
+        traceback.print_exc()
+        await ctx.send(f"❌ Erreur ffmpeg: {e}")
+
+
+@bot.command(name="playfile")
+async def playfile(ctx):
+    """Joue un fichier audio glissé-déposé dans le message de la commande."""
+    attachment = audio_attachment(ctx)
+    if not attachment:
+        if ctx.message.attachments:
+            await ctx.send("C'est pas un son ton fichier là frérot. Mets-moi un mp3, un wav, un ogg...")
+        else:
+            await ctx.send("Glisse-moi un fichier audio dans le message avec `!playfile`, mon gâté")
+        return
+
+    vc = await ensure_voice(ctx)
+    if not vc:
+        return
+    info = attachment_info(attachment.url)
+    if vc.is_playing() or vc.is_paused():
+        # comme !play : remplace le son en cours, le callback "after" lance la suite
+        song_queue.insert(0, info['webpage_url'])
+        vc.stop()
+        return
     try:
         await start_playing(ctx, info)
     except Exception as e:
@@ -336,6 +396,7 @@ async def commands_help(ctx):
     `!play <url ou recherche>` - Demandes au couz une musique Youtube, il a pas besoin d'etre deja sur le chat, il te rejoint tkt pas mon gâté
     `!playlist <url>` - Demandes au couz une playlist Youtube, il arrive avec sa platine il va te mettre bien. tié un tigre toi.
     `!add <url ou recherche>` - Le couz te met le prochain son sous le coude
+    `!playfile` + un fichier audio glissé dans le message - Le couz passe ton son perso
     `!stop` - Bah le couz il dégomme la sono
     `!pause` - On met sa douce main caleuse sur la platine
     `!resume` - Il enleve sa paluche de gorille de la platine
